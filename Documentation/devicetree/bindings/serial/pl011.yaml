@@ -12,17 +12,6 @@ maintainers:
 allOf:
   - $ref: /schemas/arm/primecell.yaml#
   - $ref: serial.yaml#
-  - if:
-      properties:
-        compatible:
-          contains:
-            const: zte,ZX279127-uart
-    then:
-      properties:
-        arm,primecell-periphid:
-          const: 0x001feffe
-      required:
-        - arm,primecell-periphid
 
 # Need a custom select here or 'arm,primecell' will match on lots of nodes
 select:
@@ -36,14 +25,9 @@ select:
 
 properties:
   compatible:
-    oneOf:
-      - items:
-          - const: arm,pl011
-          - const: arm,primecell
-      - items:
-          - const: zte,ZX279127-uart
-          - const: arm,pl011
-          - const: arm,primecell
+    items:
+      - const: arm,pl011
+      - const: arm,primecell
 
   reg:
     maxItems: 1

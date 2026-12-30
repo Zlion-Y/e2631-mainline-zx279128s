@@ -16,8 +16,6 @@
 #include <net/udp.h>
 #include "ar-internal.h"
 
-extern int udpv6_sendmsg(struct sock *sk, struct msghdr *msg, size_t len);
-
 ssize_t do_udp_sendmsg(struct socket *socket, struct msghdr *msg, size_t len)
 {
 	struct sockaddr *sa = msg->msg_name;
@@ -328,6 +326,10 @@ void rxrpc_send_ACK(struct rxrpc_call *call, u8 ack_reason,
 		size_t probe_mtu = call->peer->pmtud_trial + sizeof(struct rxrpc_wire_header);
 
 		if (len > probe_mtu)
+			goto skip;
+		/* The zeropage padding must fit in the kvec table. */
+		if (probe_mtu - len >
+		    (ARRAY_SIZE(call->local->kvec) - nr_kv) * PAGE_SIZE)
 			goto skip;
 		while (len < probe_mtu) {
 			size_t part = umin(probe_mtu - len, PAGE_SIZE);

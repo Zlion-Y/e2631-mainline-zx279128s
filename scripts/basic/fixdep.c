@@ -15,13 +15,13 @@
  * gcc produces a very nice and correct list of dependencies which
  * tells make when to remake a file.
  *
- * To use this list as-is however has the drawback that virtually
+ * However, to use this list as-is has the drawback that virtually
  * every file in the kernel includes autoconf.h.
  *
  * If the user re-runs make *config, autoconf.h will be
  * regenerated.  make notices that and will rebuild every file which
  * includes autoconf.h, i.e. basically all files. This is extremely
- * annoying if the user just changed CONFIG_HIS_DRIVER from n to m.
+ * annoying if the user just changed CONFIG_USER_DRIVER from n to m.
  *
  * So we play the same trick that "mkdep" played before. We replace
  * the dependency on autoconf.h by a dependency on every config
@@ -33,9 +33,9 @@
  * which then let make pick up the changes and the files that use
  * the config symbols are rebuilt.
  *
- * So if the user changes his CONFIG_HIS_DRIVER option, only the objects
- * which depend on "include/config/HIS_DRIVER" will be rebuilt,
- * so most likely only his driver ;-)
+ * So if the user changes their CONFIG_USER_DRIVER option, only the objects
+ * which depend on "include/config/USER_DRIVER" will be rebuilt,
+ * so most likely only the user's driver ;-)
  *
  * The idea above dates, by the way, back to Michael E Chastain, AFAIK.
  *
@@ -387,23 +387,10 @@ static void parse_dep_file(char *p, const char *target)
 
 		if (need_parse && !is_no_parse_file(p, q - p)) {
 			void *buf;
-			/*
-			 * MinGW cross compilers may emit Windows-style absolute paths
-			 * (drive letters) that cannot be opened here; skip CONFIG
-			 * parsing for such entries instead of failing the build.
-			 */
-			buf = NULL;
-			{
-				int fd = open(p, O_RDONLY);
-				if (fd >= 0) {
-					close(fd);
-					buf = read_file(p);
-				}
-			}
-			if (buf) {
-				parse_config_file(buf);
-				free(buf);
-			}
+
+			buf = read_file(p);
+			parse_config_file(buf);
+			free(buf);
 		}
 
 		is_source = false;
@@ -435,21 +422,6 @@ int main(int argc, char *argv[])
 	printf("savedcmd_%s := %s\n\n", target, cmdline);
 
 	buf = read_file(depfile);
-	/*
-	 * MinGW-hosted cross compilers emit CRLF in -MMD/-MD depfiles; the
-	 * stray CR glues onto continuation paths and breaks parsing.
-	 */
-	char *w = buf, *r2;
-	/* MinGW cross compilers emit CRLF depfiles; normalise first */
-	for (r2 = buf; *r2; r2++) {
-		if (*r2 == 13)
-			continue;
-		*w++ = *r2;
-	}
-	*w = 0;
-	for (char *c = buf; *c; c++)
-		if (*c == '\r')
-			*c = ' ';
 	parse_dep_file(buf, target);
 	free(buf);
 

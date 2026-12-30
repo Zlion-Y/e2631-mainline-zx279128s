@@ -8,28 +8,6 @@
 #include <sys/stat.h>
 #include <string.h>
 #include <unistd.h>
-#ifdef __MSYS__
-#define O_LARGEFILE 0
-static ssize_t copy_file_range(int fd_in, off_t *off_in, int fd_out,
-                               off_t *off_out, size_t len, unsigned int flags)
-{
-	char buf[65536];
-	ssize_t total = 0, n;
-	while (len) {
-		n = read(fd_in, buf, len < sizeof(buf) ? len : sizeof(buf));
-		if (n <= 0) break;
-		if (write(fd_out, buf, n) != n) return -1;
-		total += n;
-		len -= n;
-	}
-	return total;
-}
-#endif
-
-#ifdef __MSYS2_COMPAT__
-#define O_LARGEFILE 0
-#endif
-
 #include <time.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -778,6 +756,7 @@ int main (int argc, char *argv[])
 				"ERROR: incorrect format, newline required line %d: '%s'\n",
 				line_nr, line);
 			ec = -1;
+			break;
 		}
 
 		for (type_idx = 0; file_handler_table[type_idx].type; type_idx++) {
