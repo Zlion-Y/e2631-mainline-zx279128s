@@ -61,3 +61,4 @@ obj-$(CONFIG_ARM64) += pcie-hisi.o
 obj-$(CONFIG_ARM64) += pcie-tegra194-acpi.o
 endif
 endif
+obj-$(CONFIG_PCIE_ZX279128S)		+= pcie-zx279128s.o

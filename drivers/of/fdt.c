@@ -1120,6 +1120,13 @@ int __init early_init_dt_scan_chosen(char *cmdline)
 				fdt_totalsize(initial_boot_params));
 	}
 
+	/* A board DT can supply arguments for its OpenWrt root filesystem. */
+	p = of_get_flat_dt_prop(node, "openwrt,bootargs", &l);
+	if (p && l > 1) {
+		strscpy(cmdline, p, min(l, COMMAND_LINE_SIZE));
+		goto handle_cmdline;
+	}
+
 	/* Retrieve command line */
 	p = of_get_flat_dt_prop(node, "bootargs", &l);
 	if (p != NULL && l > 0)

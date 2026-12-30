@@ -352,7 +352,8 @@ struct spinand_device;
  * and poll delay.
  */
 #define SPINAND_READ_INITIAL_DELAY_US	6
-#define SPINAND_READ_POLL_DELAY_US	5
+/* zwrt: tight-poll; usleep_range(2,5) sleeps 10ms per page on HZ=100 without high-res timers */
+#define SPINAND_READ_POLL_DELAY_US	0
 #define SPINAND_RESET_INITIAL_DELAY_US	5
 #define SPINAND_RESET_POLL_DELAY_US	5
 #define SPINAND_WRITE_INITIAL_DELAY_US	75
@@ -432,8 +433,10 @@ struct spinand_manufacturer {
 extern const struct spinand_manufacturer alliancememory_spinand_manufacturer;
 extern const struct spinand_manufacturer ato_spinand_manufacturer;
 extern const struct spinand_manufacturer dosilicon_spinand_manufacturer;
+extern const struct spinand_manufacturer zetta_spinand_manufacturer;
 extern const struct spinand_manufacturer esmt_8c_spinand_manufacturer;
 extern const struct spinand_manufacturer esmt_c8_spinand_manufacturer;
+extern const struct spinand_manufacturer etron_spinand_manufacturer;
 extern const struct spinand_manufacturer fmsh_spinand_manufacturer;
 extern const struct spinand_manufacturer foresee_spinand_manufacturer;
 extern const struct spinand_manufacturer gigadevice_spinand_manufacturer;
@@ -491,6 +494,9 @@ struct spinand_ecc_info {
 #define SPINAND_HAS_READ_PLANE_SELECT_BIT		BIT(3)
 #define SPINAND_NO_RAW_ACCESS				BIT(4)
 #define SPINAND_ODTR_PACKED_PAGE_READ			BIT(5)
+#define SPINAND_FULL_PAGE_LOAD			BIT(6)
+#define SPINAND_BBM_FIRST_SECOND_LAST		BIT(7)
+#define SPINAND_BBM_SECOND_PAGE			BIT(8)
 
 /**
  * struct spinand_ondie_ecc_conf - private SPI-NAND on-die ECC engine structure

@@ -215,6 +215,8 @@ struct mtd_part {
 	u64 offset;
 	u64 size;
 	u32 flags;
+	u32 *block_map;
+	u32 block_map_len;
 };
 
 /**
@@ -351,6 +353,7 @@ struct mtd_info {
 	int (*_block_isreserved) (struct mtd_info *mtd, loff_t ofs);
 	int (*_block_isbad) (struct mtd_info *mtd, loff_t ofs);
 	int (*_block_markbad) (struct mtd_info *mtd, loff_t ofs);
+	int (*_qualify_userdata_block)(struct mtd_info *mtd, loff_t ofs);
 	int (*_max_bad_blocks) (struct mtd_info *mtd, loff_t ofs, size_t len);
 	int (*_suspend) (struct mtd_info *mtd);
 	void (*_resume) (struct mtd_info *mtd);
@@ -374,6 +377,12 @@ struct mtd_info {
 	struct mtd_ecc_stats ecc_stats;
 	/* Subpage shift (NAND) */
 	int subpage_sft;
+	/*
+	 * A page can be programmed only once between two erases: the ECC of the
+	 * whole page is generated at every program and merged with what the
+	 * page already holds, so a page written in pieces cannot be read back.
+	 */
+	bool program_once;
 
 	void *priv;
 

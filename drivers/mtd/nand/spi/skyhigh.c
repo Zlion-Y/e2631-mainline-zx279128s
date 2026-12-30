@@ -87,8 +87,9 @@ static const struct spinand_info skyhigh_spinand_table[] = {
 		     NAND_ECCREQ(6, 32),
 		     SPINAND_INFO_OP_VARIANTS(&read_cache_variants,
 					      &write_cache_variants,
-					      &update_cache_variants),
-		     SPINAND_NO_RAW_ACCESS,
+					      &write_cache_variants),
+		     SPINAND_NO_RAW_ACCESS | SPINAND_FULL_PAGE_LOAD |
+		     SPINAND_BBM_FIRST_SECOND_LAST,
 		     SPINAND_ECCINFO(&skyhigh_spinand_ooblayout,
 				     skyhigh_spinand_ecc_get_status)),
 	SPINAND_INFO("S35ML01G300",

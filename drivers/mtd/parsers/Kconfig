@@ -62,6 +62,10 @@ config MTD_CMDLINE_PARTS
 
 	  If unsure, say 'N'.
 
+config MTD_ZX279128S_SLOTPART
+	tristate "ZX279128S device tree firmware slots"
+	depends on OF
+
 config MTD_OF_PARTS
 	tristate "OpenFirmware (device tree) partitioning parser"
 	default y

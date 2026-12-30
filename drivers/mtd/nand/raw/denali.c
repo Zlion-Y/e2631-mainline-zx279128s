@@ -15,8 +15,10 @@
 #include <linux/module.h>
 #include <linux/mtd/mtd.h>
 #include <linux/mtd/rawnand.h>
+#include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/sizes.h>
 
 #include "denali.h"
 
@@ -196,6 +198,10 @@ static void denali_select_target(struct nand_chip *chip, int cs)
 	struct mtd_info *mtd = nand_to_mtd(chip);
 
 	denali->active_bank = sel->bank;
+
+	/* Keep bootloader geometry for discovery commands before NAND scan. */
+	if (denali->caps & DENALI_CAP_E2631 && !chip->ecc.steps)
+		return;
 
 	iowrite32(1 << (chip->phys_erase_shift - chip->page_shift),
 		  denali->reg + PAGES_PER_BLOCK);
@@ -712,6 +718,8 @@ static int denali_page_xfer(struct nand_chip *chip, void *buf, size_t size,
 {
 	struct denali_controller *denali = to_denali_controller(chip);
 
+	if (write && denali->caps & DENALI_CAP_E2631_RAM)
+		return -EROFS;
 	denali_select_target(chip, chip->cur_cs);
 
 	if (denali->dma_avail)
@@ -1015,6 +1023,13 @@ static int denali_attach_chip(struct nand_chip *chip)
 	struct mtd_info *mtd = nand_to_mtd(chip);
 	int ret;
 
+	if (denali->caps & DENALI_CAP_E2631 &&
+	    (mtd->size != SZ_128M || mtd->writesize != SZ_2K ||
+	     mtd->oobsize != 64 || mtd->erasesize != SZ_128K ||
+	     (chip->options & NAND_BUSWIDTH_16) || ioread32(denali->reg + DEVICES_CONNECTED) > 1))
+		return dev_err_probe(denali->dev, -EOPNOTSUPP,
+				     "expected 128 MiB x8 NAND with 2 KiB pages and 64-byte OOB\n");
+
 	ret = nand_ecc_choose_conf(chip, denali->ecc_caps,
 				   mtd->oobsize - denali->oob_skip_bytes);
 	if (ret) {
@@ -1145,10 +1160,41 @@ static int denali_exec_instr(struct nand_chip *chip,
 	}
 }
 
+static bool denali_e2631_read_command(u8 cmd)
+{
+	switch (cmd) {
+	case NAND_CMD_RESET:
+	case NAND_CMD_READID:
+	case NAND_CMD_PARAM:
+	case NAND_CMD_GET_FEATURES:
+	case NAND_CMD_STATUS:
+	case NAND_CMD_READ0:
+	case NAND_CMD_READSTART:
+	case NAND_CMD_READOOB:
+	case NAND_CMD_RNDOUT:
+	case NAND_CMD_RNDOUTSTART:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static int denali_exec_op(struct nand_chip *chip,
 			  const struct nand_operation *op, bool check_only)
 {
+	struct denali_controller *denali = to_denali_controller(chip);
 	int i, ret;
+
+	if (denali->caps & DENALI_CAP_E2631_RAM) {
+		for (i = 0; i < op->ninstrs; i++) {
+			const struct nand_op_instr *instr = &op->instrs[i];
+
+			if (instr->type == NAND_OP_DATA_OUT_INSTR ||
+			    (instr->type == NAND_OP_CMD_INSTR &&
+			     !denali_e2631_read_command(instr->ctx.cmd.opcode)))
+				return -EROFS;
+		}
+	}
 
 	if (check_only)
 		return 0;
@@ -1175,6 +1221,39 @@ static const struct nand_controller_ops denali_controller_ops = {
 	.exec_op = denali_exec_op,
 	.setup_interface = denali_setup_interface,
 };
+
+static int denali_e2631_markbad(struct mtd_info *mtd, loff_t offs)
+{
+	struct denali_chip *dchip = to_denali_chip(mtd_to_nand(mtd));
+
+	if (offs < 0x03f00000 || offs >= 0x06e00000)
+		return -EOPNOTSUPP;
+	return dchip->markbad(mtd, offs);
+}
+
+static int denali_e2631_share_layout(struct nand_chip *chip)
+{
+	struct mtd_info *mtd = nand_to_mtd(chip);
+	struct device_node *layout, *parts;
+
+	layout = of_parse_phandle(nand_get_flash_node(chip), "zte,mtd-layout", 0);
+	if (!layout)
+		return -EINVAL;
+	parts = of_get_child_by_name(layout, "partitions");
+	if (!of_device_is_compatible(parts, "zte,zx279128s-slotpart")) {
+		of_node_put(parts);
+		of_node_put(layout);
+		return -EINVAL;
+	}
+	of_node_put(parts);
+
+	/* The SPI controller is disabled in parallel mode. Use the same
+	 * static layout nodes so their MAC NVMEM references keep working.
+	 */
+	mtd_set_of_node(mtd, layout);
+	of_node_put(layout);
+	return 0;
+}
 
 int denali_chip_init(struct denali_controller *denali,
 		     struct denali_chip *dchip)
@@ -1234,8 +1313,15 @@ int denali_chip_init(struct denali_controller *denali,
 	if (!denali->clk_rate || !denali->clk_x_rate)
 		chip->options |= NAND_KEEP_TIMINGS;
 
-	chip->bbt_options |= NAND_BBT_USE_FLASH;
-	chip->bbt_options |= NAND_BBT_NO_OOB;
+	if (denali->caps & DENALI_CAP_E2631_RAM) {
+		/* Scanning a flash BBT can create or update it before registration. */
+		chip->options |= NAND_SKIP_BBTSCAN | NAND_KEEP_TIMINGS;
+	} else if (denali->caps & DENALI_CAP_E2631_LAYOUT) {
+		chip->options |= NAND_KEEP_TIMINGS;
+		chip->bbt_options |= NAND_BBT_RAM_ONLY;
+	} else {
+		chip->bbt_options |= NAND_BBT_USE_FLASH | NAND_BBT_NO_OOB;
+	}
 	chip->options |= NAND_NO_SUBPAGE_WRITE;
 	chip->ecc.engine_type = NAND_ECC_ENGINE_TYPE_ON_HOST;
 	chip->ecc.placement = NAND_ECC_PLACEMENT_INTERLEAVED;
@@ -1251,6 +1337,16 @@ int denali_chip_init(struct denali_controller *denali,
 	ret = nand_scan(chip, dchip->nsels);
 	if (ret)
 		return ret;
+
+	if (denali->caps & DENALI_CAP_E2631_RAM)
+		mtd->flags &= ~MTD_WRITEABLE;
+	if (denali->caps & DENALI_CAP_E2631_LAYOUT) {
+		ret = denali_e2631_share_layout(chip);
+		dchip->markbad = mtd->_block_markbad;
+		mtd->_block_markbad = denali_e2631_markbad;
+		if (ret)
+			goto cleanup_nand;
+	}
 
 	ret = mtd_device_register(mtd, NULL, 0);
 	if (ret) {
@@ -1341,7 +1437,8 @@ int denali_init(struct denali_controller *denali)
 	iowrite32(CHIP_EN_DONT_CARE__FLAG, denali->reg + CHIP_ENABLE_DONT_CARE);
 	iowrite32(ECC_ENABLE__FLAG, denali->reg + ECC_ENABLE);
 	iowrite32(0xffff, denali->reg + SPARE_AREA_MARKER);
-	iowrite32(WRITE_PROTECT__FLAG, denali->reg + WRITE_PROTECT);
+	iowrite32(denali->caps & DENALI_CAP_E2631_RAM ? 0 : WRITE_PROTECT__FLAG,
+		  denali->reg + WRITE_PROTECT);
 
 	denali_clear_irq_all(denali);
 

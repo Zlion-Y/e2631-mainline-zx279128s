@@ -2156,4 +2156,12 @@ config GPIO_VIRTUSER
 
 endmenu
 
+config GPIO_ZX279128S
+	tristate "ZTE ZX279128S GPIO support"
+	depends on OF_GPIO
+	depends on ARCH_ZTE || COMPILE_TEST
+	select GPIO_GENERIC
+	help
+	  Say yes here to support the six 32-bit GPIO banks of the ZX279128S.
+
 endif

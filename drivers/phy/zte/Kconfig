@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config PHY_ZX279128S_PCIE
+	tristate "ZTE ZX279128S PCIe PHY support"
+	depends on OF
+	depends on ARCH_ZTE || COMPILE_TEST
+	select GENERIC_PHY
+	select MFD_SYSCON
+	help
+	  Enable the two PCIe PHYs that live in the TOPCRM syscon block of the
+	  ZX279128S SoC.

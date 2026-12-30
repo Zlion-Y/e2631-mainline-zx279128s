@@ -46,6 +46,7 @@
 #include <linux/cleanup.h>
 
 #include "internals.h"
+#include "../e2631-userdata.h"
 
 static int nand_pairing_dist3_get_info(struct mtd_info *mtd, int page,
 				       struct mtd_pairing_info *info)
@@ -571,7 +572,9 @@ static int nand_block_markbad_lowlevel(struct nand_chip *chip, loff_t ofs)
 	struct mtd_info *mtd = nand_to_mtd(chip);
 	int res, ret = 0;
 
-	if (!(chip->bbt_options & NAND_BBT_NO_OOB_BBM)) {
+	if (chip->bbt_options & NAND_BBT_RAM_ONLY && !chip->bbt)
+		return -EOPNOTSUPP;
+	if (!(chip->bbt_options & (NAND_BBT_NO_OOB_BBM | NAND_BBT_RAM_ONLY))) {
 		struct erase_info einfo;
 
 		/* Attempt erase before marking OOB */
@@ -4614,6 +4617,105 @@ erase_exit:
 	return ret;
 }
 
+static int nand_test_userdata_block(struct nand_chip *chip, int page, u8 *buf, bool retry)
+{
+	struct mtd_info *mtd = nand_to_mtd(chip);
+	unsigned int pages = mtd->erasesize / mtd->writesize;
+	unsigned int block = page / pages;
+	u8 *actual = buf + mtd->writesize;
+	int ret;
+
+	ret = nand_erase_op(chip, block);
+	if (ret)
+		return ret;
+	for (unsigned int i = 0; i < pages; i++) {
+		e2631_userdata_pattern(buf, mtd->writesize, page + i, retry);
+		ret = chip->ecc.write_page(chip, buf, 0, page + i);
+		if (ret < 0)
+			return ret;
+	}
+	for (unsigned int i = 0; i < pages; i++) {
+		unsigned int failed = mtd->ecc_stats.failed;
+
+		ret = chip->ecc.read_page(chip, actual, 0, page + i);
+		if (ret < 0)
+			return ret;
+		e2631_userdata_pattern(buf, mtd->writesize, page + i, retry);
+		if (failed != mtd->ecc_stats.failed || memcmp(buf, actual, mtd->writesize))
+			return -EBADMSG;
+	}
+	ret = nand_erase_op(chip, block);
+	if (ret)
+		return ret;
+	for (unsigned int i = 0; i < pages; i++) {
+		ret = chip->ecc.read_page_raw(chip, actual, 1, page + i);
+		if (ret < 0)
+			return ret;
+		if (memchr_inv(actual, 0xff, mtd->writesize) ||
+		    memchr_inv(chip->oob_poi, 0xff, mtd->oobsize))
+			return -EIO;
+	}
+	return 0;
+}
+
+static int nand_qualify_userdata_block(struct mtd_info *mtd, loff_t ofs)
+{
+	struct nand_chip *chip = mtd_to_nand(mtd);
+	int attempt, target = ofs >> chip->chip_shift;
+	int page = (ofs >> chip->page_shift) & chip->pagemask;
+	u8 *buf;
+	int ret;
+
+	if (!(chip->bbt_options & NAND_BBT_RAM_ONLY) || !chip->bbt ||
+	    ofs < 0x03f00000 || ofs >= 0x06e00000 || ofs >= mtd->size ||
+	    mtd->erasesize != 0x20000 || mtd->writesize != 2048 || mtd->oobsize != 64 ||
+	    ofs % mtd->erasesize || mtd_check_expert_analysis_mode())
+		return -EOPNOTSUPP;
+	if (nand_region_is_secured(chip, ofs, mtd->erasesize))
+		return -EPERM;
+
+	buf = kmalloc(2 * mtd->writesize, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	nand_get_device(chip);
+	if (nand_isreserved_bbt(chip, ofs)) {
+		ret = -EPERM;
+		goto out;
+	}
+	nand_select_target(chip, target);
+	ret = nand_check_wp(chip);
+	if (ret) {
+		ret = ret < 0 ? ret : -EROFS;
+		goto out;
+	}
+	chip->pagecache.page = -1;
+	for (attempt = 0; attempt < 2; attempt++) {
+		ret = nand_test_userdata_block(chip, page, buf, attempt);
+		if (!ret || !e2631_userdata_media_failure(ret))
+			break;
+	}
+	if (ret && attempt < 2)
+		goto out;
+
+	if (attempt == 2) {
+		if (nand_isbad_bbm(chip, ofs) <= 0) {
+			nand_markbad_bbm(chip, ofs);
+			nand_select_target(chip, target);
+		}
+		if (nand_isbad_bbm(chip, ofs) <= 0) {
+			ret = -EUCLEAN;
+			goto out;
+		}
+	}
+	nand_e2631_set_ram_bbt(chip, ofs, attempt == 2);
+	ret = attempt;
+out:
+	nand_deselect_target(chip);
+	nand_release_device(chip);
+	kfree(buf);
+	return ret;
+}
+
 /**
  * nand_sync - [MTD Interface] sync
  * @mtd: MTD device structure
@@ -6439,6 +6541,8 @@ static int nand_scan_tail(struct nand_chip *chip)
 	mtd->_block_isreserved = nand_block_isreserved;
 	mtd->_block_isbad = nand_block_isbad;
 	mtd->_block_markbad = nand_block_markbad;
+	if (chip->bbt_options & NAND_BBT_RAM_ONLY)
+		mtd->_qualify_userdata_block = nand_qualify_userdata_block;
 	mtd->_max_bad_blocks = nanddev_mtd_max_bad_blocks;
 
 	/*
@@ -6478,6 +6582,9 @@ static int nand_scan_tail(struct nand_chip *chip)
 		return 0;
 
 	/* Build bad block table */
+	if (chip->bbt_options & NAND_BBT_RAM_ONLY)
+		chip->bbt_options &= ~(NAND_BBT_USE_FLASH | NAND_BBT_NO_OOB |
+				       NAND_BBT_NO_OOB_BBM);
 	ret = nand_create_bbt(chip);
 	if (ret)
 		goto err_free_secure_regions;

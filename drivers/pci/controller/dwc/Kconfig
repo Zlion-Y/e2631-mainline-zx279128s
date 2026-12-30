@@ -577,4 +577,16 @@ config PCIE_ULTRARISC
 	  By default, this symbol is enabled when ARCH_ULTRARISC is active,
 	  requiring no further configuration on that platform.
 
+config PCIE_ZX279128S
+	bool "ZTE ZX279128S PCIe controller"
+	depends on PCI
+	depends on PCI_MSI
+	depends on ARCH_ZTE || COMPILE_TEST
+	select PCIE_DW_HOST
+	select MFD_SYSCON
+	help
+	  Say Y here to enable the two DesignWare based PCIe root complexes of
+	  the ZX279128S. Board-specific reset, GPIO and PHY wiring comes from
+	  the device tree.
+
 endmenu

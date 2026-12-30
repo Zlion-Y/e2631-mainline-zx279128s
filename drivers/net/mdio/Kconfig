@@ -290,4 +290,12 @@ config MDIO_BUS_MUX_MMIOREG
 	  Currently, only 8/16/32 bits registers are supported.
 
 endmenu
+
+config MDIO_ZX279128S
+	tristate "ZTE ZX279128S MDIO bus"
+	depends on ARCH_ZTE || COMPILE_TEST
+	help
+	  MDIO bus of the ZX279128S, used to access integrated and external
+	  Ethernet PHYs described by the device tree.
+
 endmenu

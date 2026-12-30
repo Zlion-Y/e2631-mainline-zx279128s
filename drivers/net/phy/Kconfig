@@ -416,6 +416,9 @@ config ROCKCHIP_PHY
 	help
 	  Currently supports the integrated Ethernet PHY.
 
+config SANECHIPS_PHY
+	tristate "Sanechips ZX5201 PHY"
+
 config SMSC_PHY
 	tristate "SMSC PHYs"
 	select CRC16

@@ -3,6 +3,7 @@
  * Copyright © 1999-2010 David Woodhouse <dwmw2@infradead.org>
  */
 
+#include <linux/capability.h>
 #include <linux/device.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
@@ -821,6 +822,37 @@ out:
 	return ret;
 }
 
+/* Returns 0 on the first pass, 1 on retry, or 2 for a verified exclusion. */
+#define E2631_QUALIFY_USERDATA_BLOCK _IOW('M', 0xf2, __u32)
+
+static int mtdchar_qualify_userdata(struct mtd_info *mtd, void __user *arg)
+{
+	struct mtd_info *master = mtd_get_master(mtd);
+	__u32 offset;
+	int ret;
+
+	if (!capable(CAP_SYS_RAWIO) || !(mtd->flags & MTD_WRITEABLE))
+		return -EPERM;
+	if (!master->_qualify_userdata_block || mtd->parent != master ||
+	    strcmp(mtd->name, "userdata") || mtd->part.offset != 0x03f00000 ||
+	    mtd->size != 0x02f00000 || mtd->erasesize != 0x20000)
+		return -EOPNOTSUPP;
+	if (copy_from_user(&offset, arg, sizeof(offset)))
+		return -EFAULT;
+	if (offset >= mtd->size || offset % mtd->erasesize)
+		return -EINVAL;
+
+	/* Exclude UBI attachments and other users for the entire block test. */
+	mutex_lock(&mtd_table_mutex);
+	if (kref_read(&mtd->refcnt) != 2)
+		ret = -EBUSY;
+	else
+		ret = master->_qualify_userdata_block(master,
+						      mtd->part.offset + offset);
+	mutex_unlock(&mtd_table_mutex);
+	return ret;
+}
+
 static int mtdchar_ioctl(struct file *file, u_int cmd, u_long arg)
 {
 	struct mtd_file_info *mfi = file->private_data;
@@ -836,6 +868,12 @@ static int mtdchar_ioctl(struct file *file, u_int cmd, u_long arg)
 	 * Check the file mode to require "dangerous" commands to have write
 	 * permissions.
 	 */
+	if (cmd == E2631_QUALIFY_USERDATA_BLOCK) {
+		if (!(file->f_mode & FMODE_WRITE))
+			return -EPERM;
+		return mtdchar_qualify_userdata(mtd, argp);
+	}
+
 	switch (cmd) {
 	/* "safe" commands */
 	case MEMGETREGIONCOUNT:

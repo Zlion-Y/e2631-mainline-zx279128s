@@ -589,4 +589,12 @@ config CLK_DIVIDER_KUNIT_TEST
 	help
 	  Kunit test for the clk-divider type.
 
+config CLK_ZX279128S
+	bool "ZTE ZX279128S clock and reset controllers"
+	depends on ARCH_ZTE || COMPILE_TEST
+	help
+	  Support for the TOPCRM, CRM2 and the two LSP CRPM clock trees of the
+	  ZX279128S SoC.  TOPCRM is registered through CLK_OF_DECLARE_DRIVER
+	  because the UART and the timers depend on it.
+
 endif

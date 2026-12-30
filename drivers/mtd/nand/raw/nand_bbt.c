@@ -87,6 +87,16 @@ static inline void bbt_mark_entry(struct nand_chip *chip, int block,
 	chip->bbt[block >> BBT_ENTRY_SHIFT] |= msk;
 }
 
+void nand_e2631_set_ram_bbt(struct nand_chip *chip, loff_t ofs, bool bad)
+{
+	int block = ofs >> chip->bbt_erase_shift;
+	unsigned int shift = (block & BBT_ENTRY_MASK) * 2;
+	u8 *entry = &chip->bbt[block >> BBT_ENTRY_SHIFT];
+
+	*entry = (*entry & ~(BBT_ENTRY_MASK << shift)) |
+		 ((bad ? BBT_BLOCK_WORN : BBT_BLOCK_GOOD) << shift);
+}
+
 static int check_pattern_no_oob(uint8_t *buf, struct nand_bbt_descr *td)
 {
 	if (memcmp(buf, td->pattern, td->len))

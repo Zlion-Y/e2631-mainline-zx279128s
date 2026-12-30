@@ -17,4 +17,16 @@ if NET_VENDOR_ZTE
 
 source "drivers/net/ethernet/zte/dinghai/Kconfig"
 
+config ZX279128S_ETH
+	tristate "ZTE ZX279128S PPE Ethernet support"
+	depends on OF
+	depends on ARCH_ZTE || COMPILE_TEST
+	select PHYLINK
+	select NET_SWITCHDEV
+	select PAGE_POOL
+	help
+	  Ethernet driver for the ZX279128S PPE engine and its integrated
+	  GE switch. It is phylink based and reads port topology and PHY
+	  connections from the device tree.
+
 endif # NET_VENDOR_ZTE

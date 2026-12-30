@@ -43,6 +43,9 @@
  * erasesize aligned (e.g. use MTDPART_OFS_NEXTBLK).
  */
 
+/* Internal parser flag. The map applies to the read-only block device. */
+#define MTD_PARTITION_BLOCK_MAP	(1U << 31)
+
 struct mtd_partition {
 	const char *name;		/* identifier string */
 	const char *const *types;	/* names of parsers to use if any */
@@ -51,6 +54,8 @@ struct mtd_partition {
 	uint32_t mask_flags;		/* master MTD flags to mask out for this partition */
 	uint32_t add_flags;		/* flags to add to the partition */
 	struct device_node *of_node;
+	const u32 *block_map;		/* physical offsets relative to the partition */
+	u32 block_map_len;		/* number of logical eraseblocks */
 };
 
 #define MTDPART_OFS_RETAIN	(-3)

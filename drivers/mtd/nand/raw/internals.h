@@ -155,6 +155,7 @@ static inline bool nand_controller_can_setup_interface(struct nand_chip *chip)
 }
 
 /* BBT functions */
+void nand_e2631_set_ram_bbt(struct nand_chip *chip, loff_t ofs, bool bad);
 int nand_markbad_bbt(struct nand_chip *chip, loff_t offs);
 int nand_isreserved_bbt(struct nand_chip *chip, loff_t offs);
 int nand_isbad_bbt(struct nand_chip *chip, loff_t offs, int allowbbt);

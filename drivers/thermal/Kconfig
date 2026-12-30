@@ -530,4 +530,13 @@ config LOONGSON2_THERMAL
 	  is higher than the high temperature threshold or lower than the low
 	  temperature threshold, the interrupt will occur.
 
+config ZX279128S_THERMAL
+	tristate "ZTE ZX279128S thermal sensor"
+	depends on OF
+	depends on ARCH_ZTE || COMPILE_TEST
+	select MFD_SYSCON
+	help
+	  Support for the on-die thermal sensor of the ZX279128S, reached
+	  through the CRM2 syscon (the "zte,crm2" phandle).
+
 endif

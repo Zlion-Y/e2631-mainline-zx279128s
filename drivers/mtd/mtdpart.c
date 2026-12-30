@@ -29,6 +29,7 @@
 
 static inline void free_partition(struct mtd_info *mtd)
 {
+	kfree(mtd->part.block_map);
 	kfree(mtd->name);
 	kfree(mtd);
 }
@@ -67,7 +68,7 @@ static struct mtd_info *allocate_partition(struct mtd_info *parent,
 	/* set up the MTD object for this partition */
 	child->type = parent->type;
 	child->part.flags = parent->flags & ~part->mask_flags;
-	child->part.flags |= part->add_flags;
+	child->part.flags |= part->add_flags & ~MTD_PARTITION_BLOCK_MAP;
 	child->flags = child->part.flags;
 	child->part.size = part->size;
 	child->writesize = parent->writesize;
@@ -75,6 +76,7 @@ static struct mtd_info *allocate_partition(struct mtd_info *parent,
 	child->oobsize = parent->oobsize;
 	child->oobavail = parent->oobavail;
 	child->subpage_sft = parent->subpage_sft;
+	child->program_once = parent->program_once;
 
 	child->name = name;
 	child->owner = parent->owner;
@@ -219,8 +221,40 @@ static struct mtd_info *allocate_partition(struct mtd_info *parent,
 		}
 	}
 
+	if (part->add_flags & MTD_PARTITION_BLOCK_MAP) {
+		u32 prev = 0, i;
+
+		if ((child->flags & MTD_WRITEABLE) || !child->erasesize ||
+		    child->erasesize % 512 || !part->block_map ||
+		    !part->block_map_len ||
+		    (u64)part->block_map_len * child->erasesize > child->size)
+			goto invalid_block_map;
+
+		for (i = 0; i < part->block_map_len; i++) {
+			u32 pos = part->block_map[i];
+
+			if ((i && pos <= prev) || pos % child->erasesize ||
+			    pos > child->size - child->erasesize)
+				goto invalid_block_map;
+			prev = pos;
+		}
+
+		child->part.block_map = kmemdup(part->block_map,
+				array_size(part->block_map_len, sizeof(*part->block_map)),
+				GFP_KERNEL);
+		if (!child->part.block_map) {
+			free_partition(child);
+			return ERR_PTR(-ENOMEM);
+		}
+		child->part.block_map_len = part->block_map_len;
+	}
+
 out_register:
 	return child;
+
+invalid_block_map:
+	free_partition(child);
+	return ERR_PTR(-EINVAL);
 }
 
 static ssize_t offset_show(struct device *dev,

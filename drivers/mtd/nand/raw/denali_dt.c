@@ -5,6 +5,7 @@
  * Copyright © 2011, Picochip.
  */
 
+#include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/err.h>
@@ -61,7 +62,28 @@ static const struct denali_dt_data denali_uniphier_v5b_data = {
 	.ecc_caps = &denali_uniphier_v5b_ecc_caps,
 };
 
+NAND_ECC_CAPS_SINGLE(denali_zte_e2631_ecc_caps, denali_calc_ecc_bytes, 512, 4);
+static const struct denali_dt_data denali_zte_e2631_ram_data = {
+	.caps = DENALI_CAP_HW_ECC_FIXUP | DENALI_CAP_E2631_RAM,
+	.oob_skip_bytes = 2,
+	.ecc_caps = &denali_zte_e2631_ecc_caps,
+};
+
+static const struct denali_dt_data denali_zte_e2631_layout_data = {
+	.caps = DENALI_CAP_HW_ECC_FIXUP | DENALI_CAP_E2631_LAYOUT,
+	.oob_skip_bytes = 2,
+	.ecc_caps = &denali_zte_e2631_ecc_caps,
+};
+
 static const struct of_device_id denali_nand_dt_ids[] = {
+	{
+		.compatible = "zte,zx279128s-denali-e2631",
+		.data = &denali_zte_e2631_layout_data,
+	},
+	{
+		.compatible = "zte,zx279128s-denali-ram",
+		.data = &denali_zte_e2631_ram_data,
+	},
 	{
 		.compatible = "altr,socfpga-denali-nand",
 		.data = &denali_socfpga_data,
@@ -109,6 +131,43 @@ static int denali_dt_chip_init(struct denali_controller *denali,
 	return denali_chip_init(denali, dchip);
 }
 
+static int denali_e2631_board_read(struct platform_device *pdev,
+				    const char *name, u32 *value)
+{
+	struct resource *res;
+	void __iomem *reg;
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
+	if (!res || resource_size(res) != sizeof(*value))
+		return -EINVAL;
+
+	/* Clock and pinctrl providers already own these physical ranges. */
+	reg = devm_ioremap(&pdev->dev, res->start, resource_size(res));
+	if (!reg)
+		return -ENOMEM;
+	*value = ioread32(reg);
+	return 0;
+}
+
+static int denali_e2631_check_boot(struct platform_device *pdev)
+{
+	u32 value;
+	int ret;
+
+	ret = denali_e2631_board_read(pdev, "boot-select", &value);
+	if (ret)
+		return ret;
+	if (FIELD_GET(GENMASK(7, 6), value) != 1)
+		return dev_err_probe(&pdev->dev, -ENODEV, "parallel NAND boot strap required\n");
+
+	ret = denali_e2631_board_read(pdev, "pinmux", &value);
+	if (ret)
+		return ret;
+	if (value)
+		return dev_err_probe(&pdev->dev, -ENODEV, "loader did not prepare parallel NAND pinmux\n");
+	return 0;
+}
+
 static int denali_dt_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -130,6 +189,11 @@ static int denali_dt_probe(struct platform_device *pdev)
 	denali->caps = data->caps;
 	denali->oob_skip_bytes = data->oob_skip_bytes;
 	denali->ecc_caps = data->ecc_caps;
+	if (denali->caps & DENALI_CAP_E2631) {
+		ret = denali_e2631_check_boot(pdev);
+		if (ret)
+			return ret;
+	}
 
 	denali->dev = dev;
 	denali->irq = platform_get_irq(pdev, 0);
@@ -144,17 +208,29 @@ static int denali_dt_probe(struct platform_device *pdev)
 	if (IS_ERR(denali->host))
 		return PTR_ERR(denali->host);
 
-	dt->clk = devm_clk_get_enabled(dev, "nand");
-	if (IS_ERR(dt->clk))
-		return PTR_ERR(dt->clk);
+	if (!(denali->caps & DENALI_CAP_E2631)) {
+		dt->clk = devm_clk_get_enabled(dev, "nand");
+		if (IS_ERR(dt->clk))
+			return PTR_ERR(dt->clk);
 
-	dt->clk_x = devm_clk_get_enabled(dev, "nand_x");
-	if (IS_ERR(dt->clk_x))
-		return PTR_ERR(dt->clk_x);
+		dt->clk_x = devm_clk_get_enabled(dev, "nand_x");
+		if (IS_ERR(dt->clk_x))
+			return PTR_ERR(dt->clk_x);
 
-	dt->clk_ecc = devm_clk_get_enabled(dev, "ecc");
-	if (IS_ERR(dt->clk_ecc))
-		return PTR_ERR(dt->clk_ecc);
+		dt->clk_ecc = devm_clk_get_enabled(dev, "ecc");
+		if (IS_ERR(dt->clk_ecc))
+			return PTR_ERR(dt->clk_ecc);
+	} else {
+		u32 features = ioread32(denali->reg + FEATURES);
+		u32 rev = ioread32(denali->reg + REVISION);
+
+		if (!rev || rev == U32_MAX || features == U32_MAX ||
+		    !(features & FEATURES__INDEX_ADDR))
+			return dev_err_probe(dev, -ENODEV, "indexed Denali controller required\n");
+		dev_info(dev, "E2631 Denali, revision=%#x features=%#x (%s)\n",
+			 rev, features, denali->caps & DENALI_CAP_E2631_RAM ?
+			 "read-only RAM" : "shared slot layout");
+	}
 
 	dt->rst = devm_reset_control_get_optional_shared(dev, "nand");
 	if (IS_ERR(dt->rst))

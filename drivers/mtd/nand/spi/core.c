@@ -20,6 +20,8 @@
 #include <linux/spi/spi.h>
 #include <linux/spi/spi-mem.h>
 
+#include "../e2631-userdata.h"
+
 static struct spi_mem_op
 spinand_fill_reset_op(struct spinand_device *spinand)
 {
@@ -636,6 +638,10 @@ static int spinand_write_to_cache_op(struct spinand_device *spinand,
 		if (!ret || ret > nbytes)
 			return -EIO;
 
+		/* A second reset load would discard the first fragment. */
+		if (ret < nbytes && spinand->flags & SPINAND_FULL_PAGE_LOAD)
+			return -EIO;
+
 		nbytes -= ret;
 		column += ret;
 		buf += ret;
@@ -1065,6 +1071,10 @@ static int spinand_mtd_read(struct mtd_info *mtd, loff_t from,
 	return ret ? ret : max_bitflips;
 }
 
+static bool e2631_verify_userdata;
+module_param(e2631_verify_userdata, bool, 0644);
+MODULE_PARM_DESC(e2631_verify_userdata, "Verify E2631 userdata page programs with ECC readback");
+
 static int spinand_mtd_write(struct mtd_info *mtd, loff_t to,
 			     struct mtd_oob_ops *ops)
 {
@@ -1072,10 +1082,24 @@ static int spinand_mtd_write(struct mtd_info *mtd, loff_t to,
 	struct nand_device *nand = mtd_to_nanddev(mtd);
 	struct nand_io_iter iter;
 	bool disable_ecc = false;
+	u32 range[2];
+	u8 *verify = NULL;
+	u64 end;
 	int ret = 0;
 
 	if (ops->mode == MTD_OPS_RAW || !mtd->ooblayout)
 		disable_ecc = true;
+
+	if (READ_ONCE(e2631_verify_userdata) && !disable_ecc && ops->len &&
+	    !of_property_read_u32_array(mtd_get_of_node(mtd),
+					"zte,volatile-bad-block-range", range, 2)) {
+		end = (u64)range[0] + range[1];
+		if (to < end && (to >= range[0] || ops->len > range[0] - to)) {
+			verify = kmalloc(mtd->writesize, GFP_NOFS);
+			if (!verify)
+				return -ENOMEM;
+		}
+	}
 
 	mutex_lock(&spinand->lock);
 
@@ -1091,13 +1115,71 @@ static int spinand_mtd_write(struct mtd_info *mtd, loff_t to,
 		if (ret)
 			break;
 
+		if (verify && iter.req.datalen) {
+			loff_t offset = nanddev_pos_to_offs(nand, &iter.req.pos);
+			struct nand_page_io_req read = {
+				.type = NAND_PAGE_READ,
+				.pos = iter.req.pos,
+				.dataoffs = iter.req.dataoffs,
+				.datalen = iter.req.datalen,
+				.databuf.in = verify,
+				.mode = MTD_OPS_PLACE_OOB,
+			};
+
+			if (offset >= range[0] && offset < end) {
+				ret = spinand_read_page(spinand, &read);
+				if (ret >= 0 && memcmp(verify, iter.req.databuf.out, read.datalen))
+					ret = -EIO;
+				if (ret < 0) {
+					pr_err_ratelimited("userdata verify failed at 0x%llx (%d)\n",
+							   offset, ret);
+					if (ret == -EBADMSG)
+						ret = -EIO;
+					break;
+				}
+				ret = 0;
+			}
+		}
+
 		ops->retlen += iter.req.datalen;
 		ops->oobretlen += iter.req.ooblen;
 	}
 
 	mutex_unlock(&spinand->lock);
+	kfree(verify);
 
 	return ret;
+}
+
+/* Check extra marker pages with the chip-specific OOB access mode.
+ * Retry transport errors once before treating the block as unusable.
+ */
+static bool spinand_extra_pages_isbad(struct spinand_device *spinand,
+			    struct nand_page_io_req *req)
+{
+	struct nand_device *nand = spinand_to_nand(spinand);
+	const unsigned int pages[] = { 0, 1, nanddev_pages_per_eraseblock(nand) - 1 };
+	u8 *marker = req->oobbuf.in;
+	unsigned int i, count = spinand->flags & SPINAND_BBM_FIRST_SECOND_LAST ? 3 : 2;
+	int ret;
+
+	if (spinand->flags & SPINAND_NO_RAW_ACCESS)
+		req->mode = MTD_OPS_PLACE_OOB;
+	for (i = 0; i < count; i++) {
+		req->pos.page = pages[i];
+		req->ooblen = i == 0 ? 2 : 1;
+		memset(marker, 0xff, req->ooblen);
+		ret = spinand_read_page(spinand, req);
+		if (ret < 0 && ret != -EBADMSG) {
+			memset(marker, 0xff, req->ooblen);
+			ret = spinand_read_page(spinand, req);
+		}
+		if (ret < 0 && ret != -EBADMSG)
+			return true;
+		if (memchr_inv(marker, 0xff, req->ooblen))
+			return true;
+	}
+	return false;
 }
 
 static bool spinand_isbad(struct nand_device *nand, const struct nand_pos *pos)
@@ -1114,7 +1196,11 @@ static bool spinand_isbad(struct nand_device *nand, const struct nand_pos *pos)
 	};
 	int ret;
 
-	spinand_select_target(spinand, pos->target);
+	ret = spinand_select_target(spinand, pos->target);
+	if (ret)
+		return true;
+	if (spinand->flags & (SPINAND_BBM_FIRST_SECOND_LAST | SPINAND_BBM_SECOND_PAGE))
+		return spinand_extra_pages_isbad(spinand, &req);
 
 	ret = spinand_read_page(spinand, &req);
 	if (ret == -EOPNOTSUPP) {
@@ -1176,12 +1262,32 @@ static int spinand_mtd_block_markbad(struct mtd_info *mtd, loff_t offs)
 {
 	struct nand_device *nand = mtd_to_nanddev(mtd);
 	struct spinand_device *spinand = nand_to_spinand(nand);
+	struct device_node *np = mtd_get_of_node(mtd);
 	struct nand_pos pos;
+	bool volatile_policy = of_property_present(np, "zte,volatile-bad-block-range");
+	u32 range[2];
 	int ret;
+
+	if (volatile_policy &&
+	    (of_property_read_u32_array(np, "zte,volatile-bad-block-range", range, 2) ||
+	     offs < range[0] || offs - range[0] >= range[1] ||
+	     !nanddev_bbt_is_initialized(nand)))
+		return -EOPNOTSUPP;
 
 	nanddev_offs_to_pos(nand, offs, &pos);
 	mutex_lock(&spinand->lock);
-	ret = nanddev_markbad(nand, &pos);
+	if (!volatile_policy) {
+		ret = nanddev_markbad(nand, &pos);
+	} else if (nanddev_isbad(nand, &pos)) {
+		ret = 0;
+	} else {
+		/* Do not program OOB or persist a bad-block table on this board. */
+		ret = nanddev_bbt_set_block_status(nand,
+						  nanddev_bbt_pos_to_entry(nand, &pos),
+						  NAND_BBT_BLOCK_WORN);
+		if (!ret)
+			mtd->ecc_stats.badblocks++;
+	}
 	mutex_unlock(&spinand->lock);
 
 	return ret;
@@ -1213,6 +1319,159 @@ static int spinand_erase(struct nand_device *nand, const struct nand_pos *pos)
 	if (!ret && (status & STATUS_ERASE_FAILED))
 		ret = -EIO;
 
+	return ret;
+}
+
+static int spinand_verify_erased_userdata(struct spinand_device *spinand,
+					 struct nand_pos pos, u8 *buf)
+{
+	struct nand_device *nand = spinand_to_nand(spinand);
+	struct mtd_info *mtd = nanddev_to_mtd(nand);
+	struct nand_page_io_req req = {
+		.pos = pos,
+		.datalen = mtd->writesize,
+		.ooblen = mtd->oobsize,
+		.mode = spinand->flags & SPINAND_NO_RAW_ACCESS ?
+			MTD_OPS_PLACE_OOB : MTD_OPS_RAW,
+	};
+	int ret;
+
+	req.databuf.in = buf;
+	req.oobbuf.in = buf + mtd->writesize;
+	for (req.pos.page = 0; req.pos.page < nanddev_pages_per_eraseblock(nand);
+	     req.pos.page++) {
+		ret = spinand_read_page(spinand, &req);
+		if (ret < 0)
+			return ret;
+		if (memchr_inv(buf, 0xff, mtd->writesize + mtd->oobsize))
+			return -EIO;
+	}
+	return 0;
+}
+
+/* Unlike spinand_isbad(), an I/O error is never proof of a marker. */
+static bool spinand_userdata_has_marker(struct spinand_device *spinand,
+					struct nand_pos pos)
+{
+	u8 marker[2];
+	struct nand_page_io_req req = {
+		.pos = pos,
+		.ooblen = sizeof(marker),
+		.oobbuf.in = marker,
+		.mode = spinand->flags & SPINAND_NO_RAW_ACCESS ?
+			MTD_OPS_PLACE_OOB : MTD_OPS_RAW,
+	};
+
+	return !spinand_select_target(spinand, pos.target) &&
+	       spinand_read_page(spinand, &req) >= 0 &&
+	       (marker[0] != 0xff || marker[1] != 0xff);
+}
+
+static bool spinand_userdata_block_allowed(struct mtd_info *mtd, loff_t ofs)
+{
+	u32 range[2];
+
+	return !of_property_read_u32_array(mtd_get_of_node(mtd),
+					   "zte,volatile-bad-block-range", range, 2) &&
+	       range[0] == 0x03f00000 && range[1] == 0x02f00000 &&
+	       ofs >= range[0] && ofs < (loff_t)range[0] + range[1] &&
+	       ofs < mtd->size && !(ofs % 0x20000) &&
+	       mtd->erasesize == 0x20000 && mtd->writesize == 2048 &&
+	       (mtd->oobsize == 64 || mtd->oobsize == 96 || mtd->oobsize == 128);
+}
+
+static int spinand_test_userdata_pattern(struct spinand_device *spinand, struct nand_pos pos,
+					u8 *expected, u8 *actual, bool invert)
+{
+	struct nand_device *nand = spinand_to_nand(spinand);
+	struct nand_page_io_req req = {
+		.pos = pos,
+		.datalen = nanddev_page_size(nand),
+		.mode = MTD_OPS_PLACE_OOB,
+	};
+	unsigned int pages = nanddev_pages_per_eraseblock(nand);
+	int ret;
+
+	ret = spinand_erase(nand, &pos);
+	if (ret)
+		return ret;
+	req.type = NAND_PAGE_WRITE;
+	req.databuf.out = expected;
+	for (req.pos.page = 0; req.pos.page < pages; req.pos.page++) {
+		e2631_userdata_pattern(expected, req.datalen,
+					 nanddev_pos_to_row(nand, &req.pos), invert);
+		ret = spinand_write_page(spinand, &req);
+		if (ret)
+			return ret;
+	}
+
+	req.type = NAND_PAGE_READ;
+	req.databuf.in = actual;
+	for (req.pos.page = 0; req.pos.page < pages; req.pos.page++) {
+		ret = spinand_read_page(spinand, &req);
+		if (ret < 0)
+			return ret;
+		e2631_userdata_pattern(expected, req.datalen,
+					 nanddev_pos_to_row(nand, &req.pos), invert);
+		if (memcmp(actual, expected, req.datalen))
+			return -EIO;
+	}
+	return 0;
+}
+
+static int spinand_qualify_userdata_block(struct mtd_info *mtd, loff_t ofs)
+{
+	struct nand_device *nand = mtd_to_nanddev(mtd);
+	struct spinand_device *spinand = nand_to_spinand(nand);
+	struct nand_pos pos;
+	unsigned int entry;
+	u8 *buf;
+	int attempt, ret, status;
+
+	if (!spinand_userdata_block_allowed(mtd, ofs) ||
+	    !nanddev_bbt_is_initialized(nand) || mtd_check_expert_analysis_mode())
+		return -EOPNOTSUPP;
+
+	buf = kmalloc(2 * mtd->writesize + mtd->oobsize, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	nanddev_offs_to_pos(nand, ofs, &pos);
+	entry = nanddev_bbt_pos_to_entry(nand, &pos);
+	mutex_lock(&spinand->lock);
+	if (nanddev_isreserved(nand, &pos)) {
+		ret = -EPERM;
+		goto out;
+	}
+
+	for (attempt = 0; attempt < 2; attempt++) {
+		ret = spinand_test_userdata_pattern(spinand, pos, buf,
+						   buf + mtd->writesize, attempt);
+		if (!ret)
+			ret = spinand_erase(nand, &pos);
+		if (!ret)
+			ret = spinand_verify_erased_userdata(spinand, pos, buf);
+		if (!ret || !e2631_userdata_media_failure(ret))
+			break;
+	}
+	if (ret && attempt < 2)
+		goto out;
+
+	if (attempt == 2) {
+		/* This explicit rebuild is the only path that persists new marks. */
+		if (!spinand_userdata_has_marker(spinand, pos))
+			spinand_markbad(nand, &pos);
+		if (!spinand_userdata_has_marker(spinand, pos)) {
+			ret = -EUCLEAN;
+			goto out;
+		}
+	}
+	status = attempt == 2 ? NAND_BBT_BLOCK_WORN : NAND_BBT_BLOCK_GOOD;
+	ret = nanddev_bbt_set_block_status(nand, entry, status);
+	if (!ret)
+		ret = attempt;
+out:
+	mutex_unlock(&spinand->lock);
+	kfree(buf);
 	return ret;
 }
 
@@ -1379,8 +1638,10 @@ static const struct spinand_manufacturer *spinand_manufacturers[] = {
 	&alliancememory_spinand_manufacturer,
 	&ato_spinand_manufacturer,
 	&dosilicon_spinand_manufacturer,
+	&zetta_spinand_manufacturer,
 	&esmt_8c_spinand_manufacturer,
 	&esmt_c8_spinand_manufacturer,
+	&etron_spinand_manufacturer,
 	&fmsh_spinand_manufacturer,
 	&foresee_spinand_manufacturer,
 	&gigadevice_spinand_manufacturer,
@@ -1774,7 +2035,8 @@ static int spinand_detect(struct spinand_device *spinand)
 	}
 
 	dev_info(&spinand->spimem->spi->dev,
-		 "%s SPI NAND was found.\n", spinand->manufacturer->name);
+		 "%s SPI NAND found, READ ID bytes: %*phC\n",
+		 spinand->manufacturer->name, SPINAND_MAX_ID_LEN, spinand->id.data);
 	dev_info(&spinand->spimem->spi->dev,
 		 "%llu MiB, block size: %zu KiB, page size: %zu, OOB size: %u\n",
 		 nanddev_size(nand) >> 20, nanddev_eraseblock_size(nand) >> 10,
@@ -1989,6 +2251,7 @@ static int spinand_init(struct spinand_device *spinand)
 	mtd->_write_oob = spinand_mtd_write;
 	mtd->_block_isbad = spinand_mtd_block_isbad;
 	mtd->_block_markbad = spinand_mtd_block_markbad;
+	mtd->_qualify_userdata_block = spinand_qualify_userdata_block;
 	mtd->_block_isreserved = spinand_mtd_block_isreserved;
 	mtd->_erase = spinand_mtd_erase;
 	mtd->_max_bad_blocks = nanddev_mtd_max_bad_blocks;
@@ -2018,6 +2281,9 @@ static int spinand_init(struct spinand_device *spinand)
 	mtd->ecc_strength = nanddev_get_ecc_conf(nand)->strength;
 	mtd->ecc_step_size = nanddev_get_ecc_conf(nand)->step_size;
 	mtd->bitflip_threshold = DIV_ROUND_UP(mtd->ecc_strength * 3, 4);
+
+	/* The on-die ECC is generated again at every program of a page. */
+	mtd->program_once = nand->ecc.engine == nand->ecc.ondie_engine;
 
 	ret = spinand_create_dirmaps(spinand);
 	if (ret) {

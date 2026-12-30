@@ -95,6 +95,8 @@ struct nand_bbt_descr {
  * entire spare area. Must be used with NAND_BBT_USE_FLASH.
  */
 #define NAND_BBT_NO_OOB_BBM	0x00080000
+/* Factory OOB scan with runtime retirement kept only in the RAM table. */
+#define NAND_BBT_RAM_ONLY	0x00100000
 
 /*
  * Flag set by nand_create_default_bbt_descr(), marking that the nand_bbt_descr

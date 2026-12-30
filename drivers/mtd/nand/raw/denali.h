@@ -325,6 +325,7 @@ struct denali_chip_sel {
  * @sels:  the array of per-cs data
  */
 struct denali_chip {
+	int (*markbad)(struct mtd_info *mtd, loff_t ofs);
 	struct nand_chip chip;
 	struct list_head node;
 	unsigned int nsels;
@@ -388,6 +389,9 @@ struct denali_controller {
 
 #define DENALI_CAP_HW_ECC_FIXUP			BIT(0)
 #define DENALI_CAP_DMA_64BIT			BIT(1)
+#define DENALI_CAP_E2631_RAM			BIT(2)
+#define DENALI_CAP_E2631_LAYOUT			BIT(3)
+#define DENALI_CAP_E2631	(DENALI_CAP_E2631_RAM | DENALI_CAP_E2631_LAYOUT)
 
 int denali_calc_ecc_bytes(int step_size, int strength);
 int denali_chip_init(struct denali_controller *denali,

@@ -26,4 +26,17 @@ config SOC_ZX297520V3
 	  Please read Documentation/arch/arm/zte/zx297520v3.rst on how to boot
 	  the kernel.
 
+config SOC_ZX279128S
+	bool "ZTE ZX279128S SoC"
+	select ARM_AMBA
+	select ARM_GIC
+	select CACHE_L2X0
+	select HAVE_ARM_SCU if SMP
+	select HAVE_ARM_TWD if SMP
+	help
+	  Support for the ZTE / Sanechips ZX279128S SoC, a dual core ARMv7
+	  Cortex-A9 gateway chip with an integrated PPE engine and a three port
+	  GE switch.  The bootloader passes a DTB whose root node carries the
+	  "zte,zx279128s" machine compatible.
+
 endif

@@ -231,7 +231,19 @@ static int mtdblock_readsect(struct mtd_blktrans_dev *dev,
 			      unsigned long block, char *buf)
 {
 	struct mtdblk_dev *mtdblk = container_of(dev, struct mtdblk_dev, mbd);
-	return do_cached_read(mtdblk, block<<9, 512, buf);
+	const struct mtd_info *mtd = dev->mtd;
+	unsigned long pos = block << 9;
+
+	if (mtd->part.block_map) {
+		unsigned long leb = pos / mtd->erasesize;
+
+		if (leb >= mtd->part.block_map_len)
+			return -EIO;
+
+		pos = mtd->part.block_map[leb] + pos % mtd->erasesize;
+	}
+
+	return do_cached_read(mtdblk, pos, 512, buf);
 }
 
 static int mtdblock_writesect(struct mtd_blktrans_dev *dev,
@@ -325,6 +337,8 @@ static void mtdblock_add_mtd(struct mtd_blktrans_ops *tr, struct mtd_info *mtd)
 	dev->mbd.devnum = mtd->index;
 
 	dev->mbd.size = mtd->size >> 9;
+	if (mtd->part.block_map)
+		dev->mbd.size = (u64)mtd->part.block_map_len * mtd->erasesize >> 9;
 	dev->mbd.tr = tr;
 
 	if (!(mtd->flags & MTD_WRITEABLE))
